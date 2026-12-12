@@ -33,8 +33,8 @@ id = "copilot"
 name = "GitHub Copilot Business"
 collector = "playwright"
 url = "https://github.com/settings/copilot"
-pattern = '(?i)(?P<used>[\d.,]+)\s*/\s*(?P<limit>[\d.,]+)\s*(?:AI credits|credits|créditos)'
-reset_pattern = '(?i)(?:resets?|redefine)[^\n]{0,60}'
+pattern = '(?is)usage this cycle\s*(?P<used>[\d.,]+)\s*(?:/\s*(?P<limit>[\d.,]+)\s*)?AI credits'
+reset_pattern = '(?i)resets in [^\n]+'
 unit = "créditos"
 interval_minutes = 15
 
