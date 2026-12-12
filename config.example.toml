@@ -1,0 +1,73 @@
+# =============================================================================
+# AI Usage Monitor — configuração
+# Copie para config.toml e ajuste. Nada aqui é secreto: logins ficam no
+# perfil do navegador (~/.local/share/ai-usage-monitor/profiles), nunca aqui.
+# =============================================================================
+
+[server]
+host = "127.0.0.1"
+port = 8585
+refresh_seconds = 30          # a tela busca dados novos a cada N segundos
+open_window = true            # abre a mini janela ao iniciar
+window_size = "480,860"       # largura,altura da mini janela
+
+[thresholds]
+warn = 70                     # amarelo a partir de 70%
+danger = 90                   # vermelho a partir de 90%
+
+# -----------------------------------------------------------------------------
+# Cotas (uma barra por bloco [[quota]])
+#
+# collector:
+#   playwright  -> abre a página logada e lê os números com "pattern"
+#   codex_local -> lê o limite de uso dos arquivos de sessão do Codex
+#   manual      -> você informa o valor pela tela (botão ✎) ou pela CLI
+#
+# pattern: expressão regular com os grupos (?P<used>...) e (?P<limit>...),
+#          ou só (?P<percent>...). Rode "python main.py probe <id>" para ver
+#          o texto da página e ajustar o pattern se o site mudar.
+# -----------------------------------------------------------------------------
+
+[[quota]]
+id = "copilot"
+name = "GitHub Copilot Business"
+collector = "playwright"
+url = "https://github.com/settings/copilot"
+pattern = '(?i)(?P<used>[\d.,]+)\s*/\s*(?P<limit>[\d.,]+)\s*(?:AI credits|credits|créditos)'
+reset_pattern = '(?i)(?:resets?|redefine)[^\n]{0,60}'
+unit = "créditos"
+interval_minutes = 15
+
+[[quota]]
+id = "jetbrains"
+name = "JetBrains AI (Claude Code)"
+collector = "playwright"
+# Troque pelo endereço da SUA página de conta (aparece na barra do navegador):
+url = "https://air.jetbrains.cloud/org/SEU-ORG-ID/account"
+pattern = '(?i)(?P<used>[\d.,]+)\s*/\s*(?P<limit>[\d.,]+)\s*monthly credits used'
+reset_pattern = '(?i)renews on [^\n]+'
+unit = "créditos"
+interval_minutes = 10
+
+[[quota]]
+id = "antigravity"
+name = "Antigravity (Gemini)"
+collector = "manual"
+# Informe o "% left" que aparece em Model > View Usage no Antigravity.
+manual_mode = "percent_left"
+unit = "%"
+
+[[quota]]
+id = "codex"
+name = "Codex"
+collector = "codex_local"
+sessions_dir = "~/.codex/sessions"
+interval_minutes = 1
+
+# -----------------------------------------------------------------------------
+# Tokens por agente e modelo (lidos do ai-memory, somente leitura)
+# -----------------------------------------------------------------------------
+[tokens]
+enabled = true
+db_path = "~/.local/share/ai-memory/db/memory.sqlite"
+interval_minutes = 1

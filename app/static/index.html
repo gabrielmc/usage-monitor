@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Usage Monitor</title>
+<style>
+  :root {
+    --bg: #111418; --panel: #191d23; --line: #262b33; --ink: #e7e9ee; --muted: #8b93a1;
+    --track: #2a3038; --ok: #3fb27f; --warn: #e0a72e; --danger: #e5534b; --accent: #6ea8fe;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f4f5f7; --panel: #ffffff; --line: #e3e6ea; --ink: #1b1f24; --muted: #646d7a; --track: #e7eaee; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Ubuntu, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0; flex: 1; letter-spacing: .02em; }
+  header .when { font-size: 12px; color: var(--muted); }
+  button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  main { padding: 12px 14px 24px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); margin: 14px 2px 8px; font-weight: 600; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; }
+  .row { display: flex; align-items: baseline; gap: 8px; }
+  .name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pct { font-variant-numeric: tabular-nums; font-weight: 700; }
+  .bar { height: 8px; background: var(--track); border-radius: 99px; overflow: hidden; margin: 8px 0 6px; }
+  .bar > span { display: block; height: 100%; border-radius: 99px; transition: width .6s ease; }
+  .bar.thin { height: 5px; margin: 4px 0; }
+  .sub { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+  .sub b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .err { font-size: 12px; color: var(--warn); margin-top: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; align-self: center; }
+  .spin { animation: pulse 1s infinite alternate; }
+  @keyframes pulse { from { opacity: .25 } to { opacity: 1 } }
+  .icon { padding: 0 7px; font-size: 12px; }
+  .win { margin-top: 6px; }
+  .win .row { font-size: 12px; color: var(--muted); }
+  form.manual { display: none; margin-top: 8px; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 12px; }
+  form.manual.open { display: flex; }
+  form.manual input { font: inherit; width: 90px; padding: 3px 6px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+  form.manual input.wide { width: 150px; }
+  .tabs { display: flex; gap: 4px; margin: 0 0 8px; }
+  .tabs button { font-size: 12px; padding: 3px 10px; }
+  .tabs button.on { background: var(--accent); border-color: var(--accent); color: #0b1220; }
+  .models { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .chip { font-size: 11px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  .empty { color: var(--muted); font-size: 13px; padding: 6px 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI Usage Monitor</h1>
+  <span class="when" id="when">carregando…</span>
+  <button id="refresh" title="Coletar tudo agora">↻</button>
+</header>
+<main>
+  <h2>Cotas</h2>
+  <div id="quotas"></div>
+
+  <h2>Tokens por agente</h2>
+  <div class="tabs" id="tabs">
+    <button data-p="today" class="on">Hoje</button>
+    <button data-p="week">7 dias</button>
+    <button data-p="month">Mês</button>
+  </div>
+  <div id="tokens"></div>
+</main>
+
+<script>
+const $ = (sel, el = document) => el.querySelector(sel);
+let state = null, period = "today", timer = null;
+const openForms = new Set();
+
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v;
+    else if (k === "style") n.style.cssText = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) n.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return n;
+}
+
+function fmt(n, dec = 0) {
+  if (n == null) return "–";
+  return Number(n).toLocaleString("pt-BR", { maximumFractionDigits: dec });
+}
+function compact(n) {
+  if (n == null) return "–";
+  const a = Math.abs(n);
+  if (a >= 1e9) return (n / 1e9).toFixed(1).replace(".", ",") + " bi";
+  if (a >= 1e6) return (n / 1e6).toFixed(1).replace(".", ",") + " mi";
+  if (a >= 1e3) return (n / 1e3).toFixed(1).replace(".", ",") + " mil";
+  return String(n);
+}
+function ago(ts) {
+  if (!ts) return "";
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 60) return "agora";
+  if (s < 3600) return `há ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `há ${Math.floor(s / 3600)} h`;
+  return `há ${Math.floor(s / 86400)} d`;
+}
+function color(p) {
+  const t = state.thresholds;
+  if (p == null) return "var(--muted)";
+  if (p >= t.danger) return "var(--danger)";
+  if (p >= t.warn) return "var(--warn)";
+  return "var(--ok)";
+}
+function bar(p, thin = false) {
+  const w = Math.max(0, Math.min(100, p ?? 0));
+  return el("div", { class: "bar" + (thin ? " thin" : "") },
+    el("span", { style: `width:${w}%;background:${color(p)}` }));
+}
+
+function quotaCard(q) {
+  const s = q.snapshot;
+  const p = s?.percent ?? null;
+  const dot = el("span", { class: "dot" + (q.running ? " spin" : ""), style: `background:${q.running ? "var(--accent)" : s?.last_ok ? "var(--ok)" : s ? "var(--warn)" : "var(--muted)"}` });
+  const head = el("div", { class: "row" }, dot, el("span", { class: "name", title: q.name }, q.name),
+    el("span", { class: "pct", style: `color:${color(p)}` }, p == null ? "–" : `${fmt(p, 1)}%`));
+  const card = el("div", { class: "card" }, head, bar(p));
+
+  const sub = el("div", { class: "sub" });
+  if (s?.used != null && s?.limit != null) sub.append(el("span", {}, el("b", {}, `${fmt(s.used, 2)} / ${fmt(s.limit, 2)}`), ` ${q.unit}`));
+  if (s?.reset_text) sub.append(el("span", {}, s.reset_text));
+  if (s?.ok && s?.collected_at) sub.append(el("span", {}, ago(s.collected_at)));
+  if (q.collector === "manual") sub.append(el("span", {}, "manual"));
+  card.append(sub);
+
+  for (const w of s?.detail?.windows ?? []) {
+    card.append(el("div", { class: "win" },
+      el("div", { class: "row" }, el("span", { style: "flex:1" }, `Janela de ${w.label}`), el("span", {}, `${fmt(w.percent, 1)}%`)),
+      bar(w.percent, true)));
+  }
+
+  if (s && !s.last_ok && s.last_error) {
+    card.append(el("div", { class: "err" }, `⚠ ${s.last_error}` + (s.ok ? ` (mostrando leitura de ${ago(s.collected_at)})` : "")));
+  } else if (!s) {
+    card.append(el("div", { class: "err" }, q.collector === "manual" ? "sem valor ainda: clique em ✎" : "coletando pela primeira vez…"));
+  }
+
+  const actions = el("span", {});
+  if (q.collector === "manual") {
+    actions.append(el("button", { class: "icon", title: "Informar valor", onclick: () => toggleForm(q.id) }, "✎"));
+  } else {
+    actions.append(el("button", { class: "icon", title: "Coletar agora", onclick: () => refresh(q.id) }, "↻"));
+  }
+  head.append(actions);
+
+  if (q.collector === "manual") card.append(manualForm(q));
+  return card;
+}
+
+function manualForm(q) {
+  const left = q.manual_mode === "percent_left";
+  const pctMode = q.manual_mode?.startsWith("percent");
+  const value = el("input", { type: "number", step: "any", min: "0", placeholder: left ? "% restante" : pctMode ? "% usado" : "usado", required: "" });
+  const limit = pctMode ? null : el("input", { type: "number", step: "any", min: "0", placeholder: "limite" });
+  const reset = el("input", { class: "wide", type: "text", placeholder: "renova (ex.: em 3d 18h)" });
+  const form = el("form", { class: "manual" + (openForms.has(q.id) ? " open" : ""), id: "f-" + q.id,
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const body = { value: Number(value.value), limit: limit ? Number(limit.value) || null : null, reset_text: reset.value || null };
+      const r = await fetch(`/api/manual/${encodeURIComponent(q.id)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      if (r.ok) { openForms.delete(q.id); load(); } else { form.append(el("span", { class: "err" }, (await r.json()).detail ?? "erro")); }
+    } }, value, limit, reset, el("button", { type: "submit" }, "Salvar"));
+  return form;
+}
+
+function toggleForm(id) {
+  openForms.has(id) ? openForms.delete(id) : openForms.add(id);
+  $("#f-" + CSS.escape(id))?.classList.toggle("open");
+}
+
+function tokensView() {
+  const box = $("#tokens");
+  box.replaceChildren();
+  if (!state.tokens_enabled) return box.append(el("div", { class: "empty" }, "Desligado no config.toml."));
+  const t = state.tokens;
+  if (!t) return box.append(el("div", { class: "empty" }, "Lendo o ai-memory…"));
+  if (!t.ok) return box.append(el("div", { class: "card err" }, `⚠ ${t.error}`));
+  const agents = t.periods?.[period] ?? [];
+  if (!agents.length) return box.append(el("div", { class: "empty" }, "Nenhum consumo registrado neste período."));
+  const max = Math.max(...agents.map(a => a.total), 1);
+  for (const a of agents) {
+    const share = a.total / max * 100;
+    box.append(el("div", { class: "card" },
+      el("div", { class: "row" }, el("span", { class: "name" }, a.agent), el("span", { class: "pct" }, compact(a.total)), el("span", { class: "sub" }, "tokens")),
+      el("div", { class: "bar thin" }, el("span", { style: `width:${share}%;background:var(--accent)` })),
+      el("div", { class: "sub" },
+        el("span", {}, "entrada ", el("b", {}, compact(a.input))),
+        el("span", {}, "saída ", el("b", {}, compact(a.output))),
+        el("span", {}, "cache ", el("b", {}, compact(a.cache_read + a.cache_write))),
+        el("span", {}, el("b", {}, fmt(a.calls)), " respostas")),
+      el("div", { class: "models" }, a.models.slice(0, 4).map(m => el("span", { class: "chip", title: `${fmt(m.tokens)} tokens` }, `${m.model} · ${compact(m.tokens)}`)))
+    ));
+  }
+  box.append(el("div", { class: "empty" }, `Fonte: ai-memory · ${ago(t.collected_at)}. Total = entrada nova + saída (cache à parte).`));
+}
+
+function render() {
+  // Não redesenha as cotas enquanto você digita um valor manual.
+  if (!document.activeElement?.closest?.("form.manual")) {
+    $("#quotas").replaceChildren(...state.quotas.map(quotaCard));
+  }
+  tokensView();
+  $("#when").textContent = "atualizado " + new Date().toLocaleTimeString("pt-BR");
+}
+
+async function load() {
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    state = await r.json();
+    render();
+  } catch (e) {
+    $("#when").textContent = "sem conexão com o monitor";
+  }
+  clearTimeout(timer);
+  timer = setTimeout(load, (state?.refresh_seconds ?? 30) * 1000);
+}
+
+async function refresh(id) {
+  await fetch("/api/refresh" + (id ? `?quota_id=${encodeURIComponent(id)}` : ""), { method: "POST" });
+  setTimeout(load, 1500);
+}
+
+$("#refresh").addEventListener("click", () => refresh());
+$("#tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  period = b.dataset.p;
+  for (const x of $("#tabs").children) x.classList.toggle("on", x === b);
+  if (state) tokensView();
+});
+load();
+</script>
+</body>
+</html>
